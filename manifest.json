@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Op.stap – compacte toolbar + toelichting + volledige breedte",
+  "version": "1.0.0",
+  "description": "Compacte toolbar, inline toelichting bij elk doel, inklapbare groepen en volledige breedte voor Op.stap.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_title": "Op.stap enhancer"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://opstap.katholiekonderwijs.vlaanderen/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}
