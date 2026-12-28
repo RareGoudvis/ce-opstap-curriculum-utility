@@ -4,11 +4,49 @@ Een Chrome-extensie die de doelenkiezer op
 [opstap.katholiekonderwijs.vlaanderen](https://opstap.katholiekonderwijs.vlaanderen)
 overzichtelijker en afdrukbaar maakt.
 
+Dit is een onafhankelijk hulpmiddel, niet gemaakt of ondersteund door Katholiek Onderwijs
+Vlaanderen. De extensie werkt alleen op de site van Op.stap en verzamelt geen gegevens over jou.
+Alleen het lettertype van het werkblad wordt bij Google Fonts opgehaald.
+
 ---
 
-## 🇳🇱 Voor gebruikers
+## Installeren
 
-### Wat doet deze extensie?
+Werkt op een computer met **Chrome, Edge of Brave**. Je hebt geen technische kennis nodig.
+
+1. **Download de extensie.** Klik bovenaan deze pagina op de groene knop **Code** en
+   daarna op **Download ZIP**.
+2. **Pak het ZIP-bestand uit.** Klik er met de rechtermuisknop op, kies **Alles uitpakken** en
+   zet de map op een vaste plek, bijvoorbeeld in *Documenten*.
+3. **Open de extensiepagina.** Typ dit in de adresbalk en druk op Enter:
+   - Chrome: `chrome://extensions`
+   - Edge: `edge://extensions`
+   - Brave: `brave://extensions`
+4. **Zet de Ontwikkelaarsmodus aan.** De schakelaar staat rechtsboven (in Edge links).
+5. **Klik op "Uitgepakte extensie laden"** en kies de uitgepakte map. Neem de map waar
+   `manifest.json` rechtstreeks in staat; soms zit die nog één map dieper.
+6. **Open [Op.stap](https://opstap.katholiekonderwijs.vlaanderen)**, of ververs de pagina met F5.
+   De compacte weergave verschijnt vanzelf.
+
+**Laat de map daarna staan.** De browser leest de extensie telkens uit die map. Verplaats of
+verwijder je ze, dan stopt de extensie met werken.
+
+### Bijwerken
+
+Download de ZIP opnieuw en vervang de bestanden in dezelfde map. Klik daarna op de
+extensiepagina op het ronde pijltje bij de extensie en ververs Op.stap.
+
+### Werkt het niet?
+
+- **"Manifestbestand ontbreekt"**: je koos een map te hoog of te laag. Kies de map waar
+  `manifest.json` in staat.
+- **Je ziet geen verschil op Op.stap**: kijk of de extensie ingeschakeld is en ververs de pagina.
+- **De knop "Uitgepakte extensie laden" ontbreekt of werkt niet**: op een schoolcomputer kan de
+  ICT-dienst eigen extensies geblokkeerd hebben. Vraag het daar na.
+
+---
+
+## Wat doet deze extensie?
 
 Op.stap toont leerdoelen in een brede lijst. Deze extensie maakt daar een
 compacter, praktischer werkblad van:
@@ -24,15 +62,15 @@ compacter, praktischer werkblad van:
 - **Volledige breedte** – overbodige marges en kaders verdwijnen, zodat je meer
   op je scherm ziet.
 
-### Doelen afdrukken of als PDF bewaren
+## Doelen afdrukken of als PDF bewaren
 
 Klik op de **printerknop** in de werkbalk (naast het logo). De extensie:
 
 1. loopt automatisch door de volledige lijst (je ziet een voortgangsbalk
    *"Doelen verzamelen…"*);
-2. opent een nieuw tabblad met een net, compact **A4-werkblad**.
+2. opent een net, compact **A4-werkblad** boven de pagina.
 
-In dat tabblad kun je:
+In dat werkblad kun je:
 
 - een **eigen titel** invullen (bv. *3A – Herfst*), die bovenaan het blad komt;
 - **Toelichting**, **Voorbeelden** en **Woordenschat** apart tonen of verbergen;
@@ -53,44 +91,6 @@ Je keuzes worden onthouden voor de volgende keer. *Standaardinstellingen* zet al
 
 Over *"Routedoelen en groepen (4)"*: dat getal komt van Op.stap zelf en toont
 hoeveel routedoelen/groepen je op dat moment als filter geselecteerd hebt.
-
-### Installeren (Chrome, Brave of Edge)
-
-De extensie zit niet in de webshops; je laadt ze zelf in ("uitgepakt laden"). Dat is in de
-drie browsers bijna identiek.
-
-1. **Download de bestanden.** Klik op deze pagina op de groene knop **`Code` → `Download ZIP`**
-   en pak het ZIP-bestand uit naar een map die je makkelijk terugvindt
-   (bv. `Documenten/opstap-extended`). *Of*, als je Git kent:
-   ```
-   git clone https://github.com/RareGoudvis/ce-opstap-curriculum-utility.git
-   ```
-   > Belangrijk: onthoud waar de map staat en verwijder ze niet — de browser leest de
-   > extensie telkens uit die map.
-
-2. **Open de extensiepagina** in je browser:
-   - **Chrome:** typ `chrome://extensions` in de adresbalk en druk Enter.
-   - **Brave:** typ `brave://extensions`.
-   - **Edge:** typ `edge://extensions`.
-
-3. **Zet "Ontwikkelaarsmodus" aan** (schuifknop rechtsboven; in Edge links onderaan).
-
-4. Klik op **"Uitgepakt laden"** (Edge: "Load unpacked") en kies de **map** die je in stap 1
-   hebt uitgepakt — de map waarin `manifest.json` staat.
-   > Kies de map zelf, niet het ZIP-bestand en niet een submap. Zit je één niveau te diep,
-   > dan meldt de browser dat er geen `manifest.json` gevonden is.
-
-5. Klaar — "Op.stap – compacte weergave & export" verschijnt in de lijst met een goudvis-icoon.
-   Open [opstap.katholiekonderwijs.vlaanderen](https://opstap.katholiekonderwijs.vlaanderen)
-   en de verbeteringen verschijnen automatisch.
-
-> **Bijwerken naar een nieuwere versie:** download opnieuw de ZIP en vervang de bestanden in
-> dezelfde map (of `git pull`). Klik daarna op de extensiepagina op het **↻ (vernieuwen)**-icoon
-> bij de extensie, of herstart de browser.
-
-> **Werkt er iets niet?** Controleer of je op de juiste site zit, ververs de pagina (F5), en
-> kijk of de extensie op de extensiepagina **ingeschakeld** staat. Verdwijnt de extensie na een
-> herstart, dan is de map verplaatst of verwijderd — laad ze opnieuw via stap 4.
 
 ---
 
@@ -151,8 +151,8 @@ the DOM — and lives in nested shadow roots. So export works like this:
    (left sidebar nav + right A4 sheet), screen-only toggles, a magenta Print button,
    and a date + page-number footer in `@page` margin boxes.
    `worksheetUI()` is serialised into that document; it applies the settings and keeps
-   them in `localStorage`. It's opened
-   with `window.open()` (allowed: triggered by the user's click).
+   them in `localStorage`. The document is written into a full-screen `<iframe>`
+   overlay on the page.
 
 ### Palette
 
@@ -164,4 +164,3 @@ teal `#5AC3CC`, magenta `#B72A8D`, ink `#34495E`, tints `#E9F7F8` / `#F0F2F5`.
 - Keep everything in MAIN world — `getItem()` depends on page-context React fibers.
 - Always recurse **all** nested shadow roots; a single-level query misses rows.
 - The list is virtualized: never assume the DOM holds every goal — scroll-harvest.
-- `window.open` must stay inside the user-gesture click handler or it's blocked.
