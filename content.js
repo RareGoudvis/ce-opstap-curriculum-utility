@@ -191,7 +191,14 @@
     const m = [...ci.classList].find(x => /category__list-item--level\d/.test(x));
     return m ? +m.replace(/\D/g, '') : null;
   }
-  const isYearTitle = t => /^\d+de leerjaar/.test(t.textContent.trim());
+  // Year labels ("jongste kleuter (G)", "1ste leerjaar (G)", "3de leerjaar (G)"): v1.4 tags them with a class.
+  const isYearTitle = t => !!t.closest('.category__list-item--krc_age_range_item') ||
+    /^(jongste kleuter|\d+(de|ste) (kleuter|leerjaar))/.test(t.textContent.trim());
+  // Titles like "Begrippen" repeat all over the list, so identify a header by its href.
+  const collapseKey = t => {
+    const li = t.closest('[data-href]');
+    return (li && li.getAttribute('data-href')) || t.textContent.trim();
+  };
 
   // Single pass over the flat rows: hide everything inside a collapsed header's
   // range. Nesting-safe (an outer collapse keeps inner rows hidden regardless of
@@ -199,16 +206,18 @@
   function applyCollapse(root) {
     const cont = flatListContainer(root);
     if (!cont) return;
-    let collapseLevel = null;
+    let collapseLevel = null, inCluster = false;
     for (const row of cont.children) {
       const t = row.querySelector('.category__list-title');
       const real = t && !isYearTitle(t);
       const lv = real ? catLevel(row) : null;
       if (collapseLevel !== null && real && lv !== null && lv <= collapseLevel) collapseLevel = null;
+      // A cluster is a closed box: goals after it belong to the parent, not to the collapsed cluster.
+      if (collapseLevel !== null && inCluster && !row.querySelector('.op-stap-cluster-row')) collapseLevel = null;
       if (collapseLevel !== null) { row.style.display = 'none'; continue; }
       row.style.display = '';
-      if (t) t.classList.toggle('op-collapsed', state.collapsed.has(t.textContent.trim()));
-      if (real && state.collapsed.has(t.textContent.trim())) collapseLevel = lv;
+      if (t) t.classList.toggle('op-collapsed', state.collapsed.has(collapseKey(t)));
+      if (real && state.collapsed.has(collapseKey(t))) { collapseLevel = lv; inCluster = !!row.querySelector('.op-stap-cluster-row'); }
     }
   }
 
@@ -224,7 +233,7 @@
         t.classList.add('op-collapsible');
         t.insertAdjacentHTML('afterbegin', '<span class="op-caret" aria-hidden="true"></span>');
         t.addEventListener('click', () => {
-          const key = t.textContent.trim();
+          const key = collapseKey(t);
           state.collapsed.has(key) ? state.collapsed.delete(key) : state.collapsed.add(key);
           applyCollapse(root);
         });
@@ -277,15 +286,18 @@
   // Classify one virtuoso row wrapper (has data-index).
   function classifyRow(wrap) {
     const els = collectAll(wrap);
+    const inCluster = els.some(e => e.classList && e.classList.contains('op-stap-cluster-row'));   // row sits in a boxed cluster
     const title = els.find(e => e.classList && e.classList.contains('category__list-title'));
     if (title) {
       const txt = (title.innerText || '').replace(/\s+/g, ' ').trim();
       if (!txt) return null;
-      if (/^\d+de leerjaar/.test(txt)) return { kind: 'year', title: txt };
+      if (isYearTitle(title)) return { kind: 'year', title: txt };
       const ci = els.find(e => e.classList && [...e.classList].some(c => /category__list-item--level\d/.test(c)));
       let level = null;
       if (ci) { const m = [...ci.classList].find(c => /category__list-item--level\d/.test(c)); level = m ? +m.replace(/\D/g, '') : null; }
-      return { kind: 'header', level, title: txt };
+      // A header the user folded shut in Op.stap: its goals aren't in the list, so we can't export them.
+      const collapsed = els.some(e => e.classList && e.classList.contains('category__list-button') && e.getAttribute('aria-expanded') === 'false');
+      return { kind: 'header', level, title: txt, inCluster, collapsed };
     }
     const input = els.find(e => e.tagName === 'INPUT' && e.type === 'checkbox' && (e.className || '').includes('checkbox'));
     if (input) {
@@ -297,7 +309,7 @@
       if (code) text = raw.replace(code, '').trim();
       if (!text && item && item.title) text = item.title;
       const href = input.id || (goalEl.getAttribute && goalEl.getAttribute('data-href')) || '';
-      return { kind: 'goal', code, checked: !!input.checked, text, desc: (item && item.description) || '', href, type: '', md: '' };
+      return { kind: 'goal', inCluster, year: (item && item.ageRange && item.ageRange.title) || '', code, checked: !!input.checked, text, desc: (item && item.description) || '', href, type: '', md: '' };
     }
     return null;   // empty/placeholder wrapper (not yet rendered)
   }
@@ -369,11 +381,13 @@
     if (m) m.style.display = 'none';
   }
 
-  /* --- build the domain/subdomain/group/goal tree from ordered rows --- */
+  /* --- build the domain/subdomain/group/goal tree from ordered rows ---
+     Clusters ("Begrippen") are boxes inside a group, and loose goals can follow them,
+     so a cluster is a property of its goals rather than a group of its own. */
   function buildTree(rows) {
     const levels = [...new Set(rows.filter(r => r.kind === 'header' && r.level != null).map(r => r.level))].sort((a, b) => a - b);
     const [domainLv, subLv] = levels;
-    const tree = []; let dom = null, sub = null, grp = null, year = null;
+    const tree = []; let dom = null, sub = null, grp = null, cluster = null, year = null;
     const ensureDom = () => { if (!dom) { dom = { name: '', subs: [] }; tree.push(dom); } };
     const ensureSub = () => { ensureDom(); if (!sub) { sub = { name: '', groups: [] }; dom.subs.push(sub); } };
     const ensureGrp = () => { ensureSub(); if (!grp) { grp = { name: '', goals: [] }; sub.groups.push(grp); } };
@@ -381,15 +395,26 @@
     for (const r of rows) {
       if (r.kind === 'year') { year = r.title; continue; }
       if (r.kind === 'header') {
+        year = null; cluster = null;
         const role = r.level === domainLv ? 'domain' : r.level === subLv ? 'sub' : 'group';
-        if (role === 'domain') { dom = { name: r.title, subs: [] }; tree.push(dom); sub = null; grp = null; }
-        else if (role === 'sub') { ensureDom(); sub = { name: r.title, groups: [] }; dom.subs.push(sub); grp = null; }
-        else { ensureSub(); grp = { name: r.title, goals: [] }; sub.groups.push(grp); }
+        if (role === 'domain') { dom = { name: r.title, collapsed: r.collapsed, subs: [] }; tree.push(dom); sub = null; grp = null; }
+        else if (role === 'sub') { ensureDom(); sub = { name: r.title, collapsed: r.collapsed, groups: [] }; dom.subs.push(sub); grp = null; }
+        else if (r.inCluster) { ensureGrp(); cluster = { name: r.title }; }
+        else { ensureSub(); grp = { name: r.title, collapsed: r.collapsed, goals: [] }; sub.groups.push(grp); }
         continue;
       }
-      if (r.kind === 'goal') { ensureGrp(); grp.goals.push(r); }
+      if (r.kind === 'goal') { ensureGrp(); r.year = r.year || year; r.cluster = r.inCluster ? cluster : null; grp.goals.push(r); }
     }
-    return { tree, year };
+    return tree;
+  }
+
+  // Drop headings that have no goals for the current filter. Folded sections stay, so the
+  // worksheet can say that their goals are missing.
+  function pruneEmpty(tree) {
+    return tree.map(d => ({ ...d, subs: d.subs
+      .map(s => ({ ...s, groups: s.groups.filter(g => g.goals.length || g.collapsed) }))
+      .filter(s => s.groups.length || s.collapsed) }))
+      .filter(d => d.subs.length || d.collapsed);
   }
 
   // Keep only checked goals; prune empty groups/subs/domains.
@@ -411,55 +436,181 @@
   }
 
   // Op.stap descriptions are flat HTML: "<text><br><strong>Voorbeeld(en):</strong> …".
-  // Turn each <br>-before-<strong> into a small block gap (same as the inline view).
+  // Split them on those bold labels into blocks the worksheet can show or hide separately.
+  // Text before the first label is the explanation; other bold text stays in its own block.
+  const DESC_SECTIONS = [
+    ['toel', /^Toelichting\s*:?$/],
+    ['vb',   /^Voorbeeld(en|\(en\))?\s*:?$/],
+    ['wsch', /^Richtinggevende woordenschat\s*:?$/]
+  ];
   function parseDesc(html) {
     if (!html) return '';
     const d = document.createElement('div');
     d.innerHTML = html;
-    d.querySelectorAll('br').forEach(br => {
-      const nx = br.nextElementSibling;
-      if (nx && nx.tagName === 'STRONG') { const g = document.createElement('span'); g.className = 'op-toel-gap'; br.replaceWith(g); }
-    });
-    return d.innerHTML;
+    const secs = [];
+    const open = name => { const el = document.createElement('div'); el.className = 'sec sec-' + name; secs.push(el); return el; };
+    let cur = open('toel');
+    for (const n of [...d.childNodes]) {
+      if (/^(STRONG|B)$/.test(n.nodeName)) {
+        const txt = n.textContent.replace(/\s+/g, ' ').trim();
+        const hit = DESC_SECTIONS.find(([, re]) => re.test(txt));
+        if (hit) cur = open(hit[0]);
+      }
+      cur.appendChild(n);
+    }
+    // Blocks bring their own spacing, so drop the line breaks around them.
+    const blank = n => n && (n.nodeName === 'BR' || (n.nodeType === 3 && !n.textContent.trim()));
+    for (const el of secs) {
+      while (blank(el.firstChild)) el.firstChild.remove();
+      while (blank(el.lastChild)) el.lastChild.remove();
+    }
+    return secs.filter(el => el.childNodes.length).map(el => el.outerHTML).join('');
   }
 
   function goalHTML(g) {
     const desc = parseDesc(g.desc);
     const lj = (String(g.code || '').match(/GL(\d)/) || [])[1];
-    const tags = lj ? '<span class="lj">' + lj + 'de lj</span>' : '';
+    const label = g.year || (lj ? lj + (lj === '1' ? 'ste' : 'de') + ' lj' : '');
+    const tags = label ? '<span class="lj">' + esc(label) + '</span>' : '';
     const md = g.md ? '<div class="mdlink">MD: ' + esc(g.md) + '</div>' : '';
-    return '<div class="goal"><span class="box"></span>' +
+    return '<div class="goal"><div class="line"><span class="box"></span>' +
       '<span class="num">' + esc(g.code || '') + '</span>' +
-      '<span class="body"><span class="txt">' + esc(g.text) + tags + '</span>' +
+      '<span class="txt">' + esc(g.text) + '</span>' + tags + '</div>' +
       (desc ? '<div class="desc">' + desc + '</div>' : '') + md +
-      '</span></div>';
+      '</div>';
   }
 
-  function docMeta(root, tree, year) {
+  // Render a group's goals, boxing each run that belongs to the same cluster.
+  function goalsHTML(goals) {
+    let out = '';
+    for (let i = 0; i < goals.length;) {
+      const c = goals[i].cluster;
+      let run = '';
+      while (i < goals.length && goals[i].cluster === c) run += goalHTML(goals[i++]);
+      run = '<div class="goals">' + run + '</div>';
+      out += c ? '<div class="cluster"><h5>' + esc(c.name) + '</h5>' + run + '</div>' : run;
+    }
+    return out;
+  }
+
+  // School order: kleuters, leerjaren, then the phases and other groups as they come.
+  function yearRank(y) {
+    const n = +(y.match(/\d+/) || [0])[0];
+    return /kleuter/.test(y) ? n : /leerjaar/.test(y) ? 10 + n : /^Fase/.test(y) ? 20 + n : 30;
+  }
+
+  function docMeta(root, tree) {
     const domains = tree.map(d => d.name).filter(Boolean).join(', ') || 'Doelen';
     const date = new Date().toLocaleDateString('nl-BE');
     const aside = root.querySelector('.op-stap-selector__aside');
     const sideW = Math.round((aside && aside.getBoundingClientRect().width) || 300);
-    return { domains, date, sideW, context: (year || '').trim() };
+    const years = [...new Set(allGoals(tree).map(g => g.year).filter(Boolean))].sort((a, b) => yearRank(a) - yearRank(b));
+    // "3de leerjaar (G)", "Fase 1 (P)" -> "G Routedoelen: 3de leerjaar · P Routedoelen: Fase 1"
+    const sets = new Map();
+    for (const y of years) {
+      const [, name, set] = y.match(/^(.*?)\s*\((.)\)$/) || [null, y, ''];
+      sets.set(set, [...(sets.get(set) || []), name]);
+    }
+    const context = [...sets].map(([set, names]) => (set ? set + ' Routedoelen: ' : '') + names.join(', ')).join(' · ');
+    const v = root.querySelector('.version-picker');
+    const version = ((v && v.textContent.match(/V\d+(\.\d+)*/i)) || [''])[0];
+    const fileName = 'Op.stap - ' + domains + ' - ' + date.replace(/\//g, '-');
+    return { domains, date, sideW, context, version, fileName, multiYear: years.length > 1 };
+  }
+
+  // Runs INSIDE the worksheet iframe (serialised with toString, so it can't use anything from this
+  // file). Applies the settings and remembers the ones the user changed.
+  function worksheetUI() {
+    const KEY = 'op-stap-export-settings';
+    const b = document.body, $ = id => document.getElementById(id);
+    const multi = b.hasAttribute('data-multi-year');
+    // Several years on one sheet need the label, so that case has its own remembered value.
+    const keyOf = el => el.id === 't-lj' && multi ? 't-lj-multi' : el.id;
+    const controls = [...document.querySelectorAll('.side input,.side select')];
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* no storage: use defaults */ }
+    const remember = el => {
+      saved[keyOf(el)] = el.type === 'checkbox' ? el.checked : el.value;
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) { /* not remembered */ }
+    };
+
+    function fit() {
+      const s = document.querySelector('.sheet'), sc = document.querySelector('.scaler'), mn = document.querySelector('.main');
+      s.style.transform = 'none'; sc.style.height = 'auto';
+      const pageH = (b.classList.contains('landscape') ? 210 : 297) * 96 / 25.4;
+      const scale = Math.max(.3, Math.min(2, (mn.clientHeight - 40) / pageH));
+      s.style.transformOrigin = 'top center'; s.style.transform = 'scale(' + scale + ')';
+      sc.style.height = (s.offsetHeight * scale) + 'px';
+    }
+
+    function apply() {
+      const on = id => $(id).checked, cls = (name, v) => b.classList.toggle(name, v);
+      const tight = on('t-tight'), landscape = $('t-orient').value === 'landscape';
+      cls('no-toel', !on('t-toel')); cls('no-vb', !on('t-vb')); cls('no-wsch', !on('t-wsch')); cls('wide-desc', on('t-wide')); cls('short-goals', tight || (!on('t-toel') && !on('t-vb')));
+      cls('no-box', !on('t-box')); cls('show-leerjaar', on('t-lj')); cls('show-md', on('t-md'));
+      cls('tight', tight); cls('page-per-sub', on('t-page')); cls('landscape', landscape);
+      cls('cols-2', $('t-cols').value === '2');
+      cls('size-s', $('t-size').value === 's'); cls('size-l', $('t-size').value === 'l');
+      ['t-toel', 't-vb', 't-wsch', 't-wide'].forEach(id => { $(id).disabled = tight; });   // checklist hides all explanation
+      // Footer lives in the page margin: page counters only work there, and it can't overlap the goals.
+      const foot = 'font:8pt "Open Sans",sans-serif;color:#66727e;';
+      const str = t => '"' + t.replace(/["\\]/g, '\\$&') + '"';
+      $('orient').textContent = '@page{size:A4 ' + (landscape ? 'landscape' : 'portrait') + ';margin:11mm 12mm 14mm;' +
+        '@bottom-left{content:' + str(b.dataset.foot) + ';' + foot + '}' +
+        '@bottom-right{content:"Pagina " counter(page) " / " counter(pages);white-space:nowrap;' + foot + '}}';
+      const title = $('t-title').value.trim();
+      $('doc-title').textContent = title || 'op.stap';
+      $('doc-brand').textContent = (title ? 'op.stap – ' : '') + 'leerroutes voor iedereen';
+      document.title = title || b.dataset.file;                                 // suggested PDF file name
+      fit();
+    }
+
+    controls.forEach(el => {
+      const v = saved[keyOf(el)];
+      if (v !== undefined) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; }
+      if (el.tagName === 'SELECT' && el.selectedIndex < 0) el.selectedIndex = 0;
+      el.addEventListener(el.type === 'text' ? 'input' : 'change', () => {
+        remember(el);
+        if (el.id === 't-tight' && el.checked) { $('t-cols').value = '2'; remember($('t-cols')); }
+        apply();
+      });
+    });
+    $('t-reset').addEventListener('click', () => {
+      saved = {};
+      try { localStorage.removeItem(KEY); } catch (e) { /* nothing stored */ }
+      controls.forEach(el => {
+        if (el.type === 'checkbox') el.checked = el.defaultChecked;
+        else if (el.tagName === 'SELECT') el.value = ([...el.options].find(o => o.defaultSelected) || el.options[0]).value;
+        else el.value = '';
+      });
+      apply();
+    });
+    window.addEventListener('resize', fit);
+    // The browser may name the PDF after the page around this frame, so lend it our title while printing.
+    let pageTitle = null;
+    window.addEventListener('beforeprint', () => { pageTitle = window.parent.document.title; window.parent.document.title = document.title; });
+    window.addEventListener('afterprint', () => { if (pageTitle !== null) window.parent.document.title = pageTitle; pageTitle = null; });
+    document.fonts.addEventListener('loadingdone', fit);   // the web font loads without blocking the page
+    apply(); setTimeout(fit, 150);
   }
 
   function renderDoc(tree, meta) {
     let body = '', nav = '';
+    const attr = t => esc(t).replace(/"/g, '&quot;');
+    const folded = x => x.collapsed ? '<p class="folded">Ingeklapt in Op.stap: deze doelen staan niet op dit blad.</p>' : '';
     tree.forEach((d, di) => {
       const dId = 'sec-d' + di;
       nav += '<a class="nav-dom" href="#' + dId + '">' + esc(d.name || meta.domains) + '</a>';
-      body += '<h2 class="domain" id="' + dId + '">' + esc(d.name || meta.domains) + '</h2>';
+      body += '<h2 class="domain" id="' + dId + '">' + esc(d.name || meta.domains) + '</h2>' + folded(d);
       d.subs.forEach((s, si) => {
         const sId = dId + 's' + si;
         if (s.name) {
           nav += '<a class="nav-sub" href="#' + sId + '">' + esc(s.name) + '</a>';
-          body += '<h3 class="subdomain" id="' + sId + '">' + esc(s.name) + '</h3>';
+          body += '<h3 class="subdomain" id="' + sId + '">' + esc(s.name) + '</h3>' + folded(s);
         }
         for (const g of s.groups) {
-          if (g.name) body += '<h4 class="group">' + esc(g.name) + '</h4>';
-          body += '<div class="goals">';
-          for (const go of g.goals) body += goalHTML(go);
-          body += '</div>';
+          if (g.name) body += '<h4 class="group">' + esc(g.name) + '</h4>' + folded(g);
+          body += goalsHTML(g.goals);
         }
       });
     });
@@ -467,99 +618,110 @@
     return '<!doctype html><html lang="nl"><head><meta charset="utf-8">' +
       '<title>Op.stap – compacte export</title>' +
       '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' +
-      '<link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">' +
+      '<link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media=\'all\'">' +
       '<style>' +
       ':root{--teal:' + P.teal + ';--teal-med:#1F9AA6;--magenta:' + P.magenta + ';--ink:' + P.ink + ';--muted:' + P.muted + ';--line:' + P.line + ';--tint:' + P.tint + ';--panel:' + P.panel + ';--sidebg:#F8F9FA;--paper:#fff;}' +
-      '*{box-sizing:border-box;}html,body{margin:0;}' +
+      '*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}html,body{margin:0;}' +
       'body{font-family:"Open Sans",system-ui,"Segoe UI",sans-serif;color:var(--ink);background:var(--panel);font-size:10px;line-height:1.35;}' +
       '.app{display:flex;align-items:stretch;min-height:100vh;}' +
       '.side{position:sticky;top:0;flex:0 0 ' + meta.sideW + 'px;width:' + meta.sideW + 'px;height:100vh;overflow:hidden;display:flex;flex-direction:column;background:var(--sidebg);box-shadow:3px 0 10px 2px rgba(0,0,0,.10);}' +
       '.side .brand{padding:20px 20px 20px 32px;background:#fff;box-shadow:0 4px 8px 0 rgba(0,0,0,.05);position:relative;z-index:1;}' +
       '.side .brand svg{display:block;height:26px;width:auto;}' +
       '.side .sec-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:#9aa4ad;padding:18px 20px 6px 32px;}' +
-      '.side .opts{padding-bottom:10px;border-bottom:1px solid var(--line);}' +
-      '.side .opt{display:flex;align-items:center;gap:11px;padding:8px 20px 8px 32px;font-size:15px;color:var(--ink);cursor:pointer;user-select:none;}' +
+      '.side .opts{padding-bottom:10px;border-bottom:1px solid var(--line);flex:0 1 auto;min-height:0;overflow-y:auto;}' +
+      '.side .opt{display:flex;align-items:center;gap:11px;padding:6px 20px 6px 32px;font-size:15px;color:var(--ink);cursor:pointer;user-select:none;}' +
       '.side .opt:hover{background:#fff;}' +
       '.side .opt input{accent-color:var(--teal);width:17px;height:17px;margin:0;}' +
       '.side .opt.opt-row{justify-content:space-between;cursor:default;}' +
       '.side .opt.opt-row:hover{background:none;}' +
       '.side .opt select{font:inherit;font-size:14px;padding:4px 10px;border-radius:6px;border:1px solid var(--line);background:#fff;}' +
+      '.side .opt input[type=text]{flex:1 1 auto;min-width:0;width:100%;height:auto;font:inherit;font-size:14px;padding:5px 10px;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--ink);}' +
+      '.side .opt:has(input:disabled){opacity:.45;cursor:default;}' +
+      '.side .opt-h{padding:10px 20px 2px 32px;font-size:12px;font-weight:700;color:#66727e;}' +
+      '.side .reset{display:block;margin:8px 0 0 32px;padding:0;border:none;background:none;font:inherit;font-size:12px;color:#66727e;text-decoration:underline;cursor:pointer;}' +
       '.side .spacer{flex:1 1 auto;}' +
       '.side .foot{padding:0;border-top:1px solid var(--line);background:#fff;}' +
       '.side .printbtn{width:100%;background:var(--magenta);color:#fff;border:none;border-radius:0;padding:16px 20px;font:inherit;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;}' +
       '.side .printbtn:hover{filter:brightness(1.08);}' +
       '.main{flex:1 1 auto;min-width:0;height:100vh;overflow:auto;}' +
       '.scaler{display:flex;justify-content:center;padding:20px 20px 40px;}' +
-      '.printfoot{display:none;}' +
       '.sheet{background:var(--paper);width:210mm;min-height:297mm;margin:0;padding:11mm 12mm;box-shadow:0 2px 14px rgba(0,0,0,.12);}' +
       'body.landscape .sheet{width:297mm;min-height:210mm;}' +
       '.dochead{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid var(--ink);padding-bottom:7px;margin-bottom:11px;}' +
-      '.dochead h1{font-size:19px;font-weight:800;margin:0 0 1px;letter-spacing:.2px;}' +
-      '.dochead .sub{font-size:11px;color:var(--muted);}' +
-      '.dochead .meta{font-size:10px;color:var(--muted);text-align:right;white-space:nowrap;}' +
-      'h2.domain{font-size:14px;font-weight:700;color:var(--ink);margin:13px 0 3px;border-bottom:1px solid var(--ink);padding-bottom:2px;}' +
+      '.dochead h1{font-size:18pt;line-height:1.2;font-weight:800;margin:0 0 1px;letter-spacing:.2px;overflow-wrap:anywhere;}' +
+      '.dochead .sub{font-size:9pt;color:var(--muted);}' +
+      '.dochead .meta{flex:none;margin-left:16px;font-size:9pt;color:var(--muted);text-align:right;white-space:nowrap;}.dochead .who{font-size:11pt;font-weight:700;margin-top:3px;}' +
+      'h2.domain{font-size:13pt;font-weight:700;color:#fff;background:var(--teal-med);margin:14px 0 6px;padding:5px 10px;border-radius:4px;}' +
       'h2.domain:first-of-type{margin-top:0;}' +
-      'h3.subdomain{font-size:12px;font-weight:700;color:var(--teal);margin:9px 0 1px;}' +
-      'h4.group{font-size:11px;font-weight:700;color:var(--ink);margin:6px 0 1px;}' +
+      'h3.subdomain{position:relative;font-size:12pt;font-weight:700;color:var(--ink);background:#d5eef3;border-left:7px solid var(--teal-med);margin:16px 0 4px;padding:4px 10px;}' +
+      'h4.group{font-size:11pt;font-weight:700;color:var(--ink);border-bottom:2px solid var(--teal);margin:10px 0 3px;padding:0 0 2px;}h4.group + .goals{border-top:none;}.folded{margin:3px 0 6px;font-size:9.5pt;font-style:italic;color:#66727e;}' +
       '.goals{border-top:1px solid var(--line);}' +
-      '.goal{display:grid;grid-template-columns:13px 56px 1fr;gap:7px;align-items:start;padding:3px 0;border-bottom:1px solid var(--line);break-inside:avoid;}' +
-      '.goal .box{width:10px;height:10px;border:1px solid #9aa4ad;border-radius:2px;margin-top:2px;}' +
-      '.goal .num{font-variant-numeric:tabular-nums;color:var(--teal);font-weight:600;font-size:10.5px;white-space:nowrap;margin-top:.5px;}' +
-      '.goal .body .txt{font-size:11px;}' +
-      '.goal .body .lj{display:none;margin-left:6px;padding:0 5px;border-radius:4px;font-size:8.5px;font-weight:700;vertical-align:middle;background:var(--tint);color:var(--teal-med);}' +
-      'body.show-leerjaar .goal .body .lj{display:inline-block;}' +
-      '.goal .body .mdlink{display:none;font-size:9px;color:#8a929b;margin-top:2px;}' +
-      'body.show-md .goal .body .mdlink{display:block;}' +
-      '.goal .body .desc{font-size:9.5px;font-style:italic;color:var(--muted);margin-top:2px;line-height:1.3;}' +
-      '.goal .body .desc b,.goal .body .desc strong{font-style:normal;color:#4a555f;font-weight:700;}' +
-      '.goal .body .desc .op-toel-gap{display:block;height:.4em;}' +
-      '.goal .body ul{margin:1px 0 0;padding-left:14px;}' +
-      '.goal .body li{font-size:9.5px;font-style:italic;color:var(--muted);}' +
+      '.cluster{border:1px solid #c3c8cb;border-radius:3px;margin:3px 1px 6px 0;padding:0 6px;box-decoration-break:clone;-webkit-box-decoration-break:clone;}' +
+      '.cluster h5{font-size:10pt;font-weight:700;color:var(--ink);background:var(--panel);margin:0 -6px;padding:2px 6px;}' +
+      '.cluster .goal:last-child{border-bottom:none;}' +
+      'body{--indent:106px;}body.no-box{--indent:82px;}body.wide-desc,body.cols-2.show-leerjaar{--indent:24px;}body.no-box.wide-desc,body.no-box.cols-2.show-leerjaar{--indent:0px;}' +
+      '.goal{padding:4px 0;border-bottom:1px solid var(--line);}.goal .desc,.goal .mdlink{margin-left:var(--indent);}' +
+      '.goal .line{display:grid;grid-template-columns:[box] 24px [num] 82px [txt] 1fr [lj] auto [end];align-items:start;}' +
+      '.goal .box{grid-column:box;width:13px;height:13px;border:1px solid #9aa4ad;border-radius:2px;margin-top:3px;}' +
+      '.goal .num{grid-column:num;font-variant-numeric:tabular-nums;color:var(--teal-med);font-weight:600;font-size:10pt;white-space:nowrap;margin-top:1px;}' +
+      '.goal .txt{grid-column:txt;font-size:11pt;}' +
+      '.goal .lj{display:none;grid-column:lj;margin:2px 0 0 8px;white-space:nowrap;padding:0 5px;border-radius:4px;font-size:8.5pt;font-weight:700;background:var(--tint);color:var(--teal-med);}' +
+      'body.show-leerjaar .goal .lj{display:block;}' +
+      '.goal .mdlink{display:none;font-size:9pt;color:#8a929b;margin-top:2px;}' +
+      'body.show-md .goal .mdlink{display:block;}' +
+      '.goal .desc{font-size:10pt;font-style:italic;color:var(--muted);margin-top:2px;line-height:1.3;}' +
+      '.goal .desc b,.goal .desc strong{font-style:normal;color:#4a555f;font-weight:700;}' +
+      '.goal .desc .sec + .sec{margin-top:.4em;}' +
+      'body.no-toel .sec-toel,body.no-vb .sec-vb,body.no-wsch .sec-wsch{display:none;}' +
+      'body.size-s #out{zoom:.8;}body.size-l #out{zoom:1.15;}' +
+      '@media screen{body.page-per-sub h2.domain ~ h3.subdomain ~ h3.subdomain{margin-top:44px;}body.page-per-sub h2.domain ~ h3.subdomain ~ h3.subdomain::before{content:"";position:absolute;left:-7px;right:0;top:-23px;border-top:2px dashed #c3c8cb;}}' +
+      '.goal ul{margin:1px 0 0;padding-left:18px;}' +
+      '.goal li{font-size:10pt;font-style:italic;color:var(--muted);}' +
       'body.cols-2 .goals{column-count:2;column-gap:9mm;column-rule:1px solid var(--line);}' +
-      'body.no-desc .goal .body .desc,body.no-desc .goal .body ul{display:none;}' +
-      'body.no-box .goal{grid-template-columns:56px 1fr;}body.no-box .goal .box{display:none;}' +
-      'body.tight .goal{padding:1.5px 0;}body.tight .goal .body .desc{display:none;}' +
-      '@media print{body{background:#fff;}.toolbar,.side{display:none !important;}.app{display:block;}.main{padding:0;height:auto;overflow:visible;}.scaler{display:block;padding:0;height:auto !important;}.sheet{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;transform:none !important;}h2.domain,h3.subdomain,h4.group{break-after:avoid;}.dochead .meta{display:none;}' +
-      '.printfoot{display:block;position:fixed;left:0;right:0;bottom:4mm;font-size:8px;color:#8a929b;}' +
-      '.printfoot .l{position:absolute;left:0;}.printfoot .r{position:absolute;right:0;}' +
-      '.printfoot .r::after{content:"Pagina " counter(page) " / " counter(pages);}}' +
+      'body.no-box .goal .line{grid-template-columns:[box num] 82px [txt] 1fr [lj] auto [end];}body.cols-2.show-leerjaar .goal .txt{grid-column:num/end;grid-row:2;}body.no-box .goal .box{display:none;}' +
+      'body.tight .goal{padding:1.5px 0;}body.tight .goal .desc{display:none;}' +
+      '@media print{body{background:#fff;}.toolbar,.side{display:none !important;}.app{display:block;}.main{padding:0;height:auto;overflow:visible;}.scaler{display:block;padding:0;height:auto !important;}.sheet{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;transform:none !important;}h2.domain,h3.subdomain,h4.group,.cluster h5{break-after:avoid;}' +
+      /* long explanations may run on to the next page, but a goal keeps the first lines of its text with it */
+      'body.short-goals .goal,.goal:not(:has(.desc)),.goal .line,.goal li,.goal .mdlink{break-inside:avoid;}.goal .line{break-after:avoid;}.goal .desc{orphans:3;widows:3;}.goal .desc ul{break-before:avoid;}' +
+      'body.page-per-sub h3.subdomain{break-before:page;}body.page-per-sub h2.domain + h3.subdomain{break-before:auto;}body.page-per-sub h2.domain:not(:first-child){break-before:page;}' +
+      '}' +
       '</style>' +
-      '<style id="orient">@page{size:A4 portrait;margin:11mm 12mm;}</style>' +
-      '</head><body class="cols-1">' +
+      '<style id="orient"></style>' +
+      '</head><body data-file="' + attr(meta.fileName) + '" data-foot="' +
+        attr([meta.date, meta.version && 'Leerplanversie ' + meta.version, meta.domains, meta.context].filter(Boolean).join(' · ')) + '"' + (meta.multiYear ? ' data-multi-year' : '') + '>' +
       '<div class="app"><aside class="side">' +
         '<div class="brand">' + LOGO_SVG + '</div>' +
         '<div class="sec-h">Weergave</div>' +
         '<div class="opts">' +
-          '<label class="opt"><input type="checkbox" id="t-desc" checked> Toelichting</label>' +
+          '<div class="opt"><input type="text" id="t-title" maxlength="120" placeholder="Eigen titel, bv. 3A – Herfst" aria-label="Eigen titel"></div>' +
+          '<div class="opt-h">Uitleg bij elk doel</div>' +
+          '<label class="opt"><input type="checkbox" id="t-toel" checked> Toelichting</label>' +
+          '<label class="opt"><input type="checkbox" id="t-vb" checked> Voorbeelden</label>' +
+          '<label class="opt"><input type="checkbox" id="t-wsch" checked> Woordenschat</label>' +
+          '<label class="opt"><input type="checkbox" id="t-wide"> Uitleg over volle breedte</label>' +
+          '<div class="opt-h">Doelen</div>' +
           '<label class="opt"><input type="checkbox" id="t-box" checked> Aankruisvakjes</label>' +
-          '<label class="opt"><input type="checkbox" id="t-lj"> Toon leerjaar</label>' +
+          '<label class="opt"><input type="checkbox" id="t-lj"' + (meta.multiYear ? ' checked' : '') + '> Toon leerjaar</label>' +
           '<label class="opt"><input type="checkbox" id="t-md"> Toon MD-link</label>' +
           '<label class="opt"><input type="checkbox" id="t-tight"> Checklist (dicht)</label>' +
-          '<div class="opt opt-row"><span>Kolommen</span><select id="t-cols"><option value="1">1</option><option value="2">2</option></select></div>' +
-          '<div class="opt opt-row"><span>Oriëntatie</span><select id="t-orient"><option value="portrait">Staand</option><option value="landscape">Liggend</option></select></div>' +
+          '<div class="opt-h">Pagina</div>' +
+          '<label class="opt"><input type="checkbox" id="t-page"> Elk domein op nieuwe pagina</label>' +
+          '<div class="opt opt-row"><span>Tekstgrootte</span><select id="t-size" aria-label="Tekstgrootte"><option value="s">Klein</option><option value="m" selected>Normaal</option><option value="l">Groot</option></select></div>' +
+          '<div class="opt opt-row"><span>Kolommen</span><select id="t-cols" aria-label="Kolommen"><option value="1">1</option><option value="2">2</option></select></div>' +
+          '<div class="opt opt-row"><span>Oriëntatie</span><select id="t-orient" aria-label="Oriëntatie"><option value="portrait">Staand</option><option value="landscape">Liggend</option></select></div>' +
+          '<button type="button" class="reset" id="t-reset">Standaardinstellingen</button>' +
         '</div>' +
         '<div class="spacer"></div>' +
         '<div class="foot"><button class="printbtn" onclick="window.print()">' + ICONS.print.replace('op-btn-icon', 'op-btn-icon" style="width:16px;height:16px') + ' Print / PDF</button></div>' +
       '</aside><div class="main"><div class="scaler">' +
       '<div class="sheet"><div class="dochead"><div>' +
-        '<h1>op.stap</h1>' +
-        '<div class="sub">leerroutes voor iedereen' + (meta.context ? ' &middot; ' + esc(meta.context) : '') + '</div>' +
-      '</div></div>' +
+        '<h1 id="doc-title">op.stap</h1>' +
+        '<div class="sub"><span id="doc-brand">leerroutes voor iedereen</span></div>' +
+        (meta.context ? '<div class="who">' + esc(meta.context) + '</div>' : '') +
+      '</div><div class="meta">' + (meta.version ? 'Leerplanversie ' + esc(meta.version) + '<br>' : '') + esc(meta.date) + '</div></div>' +
       '<div id="out">' + body + '</div></div>' +
       '</div></div></div>' +
-      '<div class="printfoot"><span class="l">' + esc(meta.date) + '</span><span class="r"></span></div>' +
-      '<script>(function(){var b=document.body;' +
-        'function fit(){var s=document.querySelector(".sheet"),sc=document.querySelector(".scaler"),mn=document.querySelector(".main");if(!s||!sc||!mn)return;s.style.transform="none";sc.style.height="auto";var mm=b.classList.contains("landscape")?210:297;var pageH=mm*96/25.4;var scale=Math.max(.3,Math.min(2,(mn.clientHeight-40)/pageH));s.style.transformOrigin="top center";s.style.transform="scale("+scale+")";sc.style.height=(s.offsetHeight*scale)+"px";}' +
-        'function on(id,fn){var el=document.getElementById(id);if(el)el.onchange=function(e){fn(e);fit();};}' +
-        'on("t-desc",function(e){b.classList.toggle("no-desc",!e.target.checked);});' +
-        'on("t-box",function(e){b.classList.toggle("no-box",!e.target.checked);});' +
-        'on("t-lj",function(e){b.classList.toggle("show-leerjaar",e.target.checked);});' +
-        'on("t-md",function(e){b.classList.toggle("show-md",e.target.checked);});' +
-        'on("t-cols",function(e){b.classList.toggle("cols-2",e.target.value==="2");b.classList.toggle("cols-1",e.target.value==="1");});' +
-        'on("t-orient",function(e){var m=e.target.value;document.getElementById("orient").textContent="@page{size:A4 "+m+";margin:11mm 12mm;}";b.classList.toggle("landscape",m==="landscape");});' +
-        'on("t-tight",function(e){b.classList.toggle("tight",e.target.checked);if(e.target.checked){var c=document.getElementById("t-cols");c.value="2";b.classList.add("cols-2");b.classList.remove("cols-1");}});' +
-        'window.addEventListener("resize",fit);setTimeout(fit,0);setTimeout(fit,150);' +
-      '})();<\/script></body></html>';
+      '<script>(' + worksheetUI + ')();<\/script></body></html>';
   }
 
   /* --- Enrich goals with type + minimumdoel from the preloaded snapshot ---
@@ -665,12 +827,12 @@
       const rows = await harvestRows(root, p => updateProgress(root, p));
       const goals = rows.filter(r => r.kind === 'goal');
       if (!goals.length) { hideProgress(root); alert('Geen doelen gevonden om te exporteren.'); return; }
-      let { tree, year } = buildTree(rows);
-      if (goals.some(g => g.checked)) tree = filterChecked(tree);
+      let tree = buildTree(rows);
+      tree = goals.some(g => g.checked) ? filterChecked(tree) : pruneEmpty(tree);
       setProgressTitle(root, 'Minimumdoelen laden…');
       updateProgress(root, 0);
       await enrichFromSnapshot(allGoals(tree), p => updateProgress(root, p));
-      const meta = docMeta(root, tree, year);
+      const meta = docMeta(root, tree);
       const doc = renderDoc(tree, meta);
       hideProgress(root);
       openOverlay(root, doc);
@@ -698,11 +860,14 @@
       .app-logo .app-logo__heading{flex:0 0 auto !important;margin:0 !important;}
       .op-logo-toolbar-holder{margin-left:auto;flex:0 0 auto;}
       .op-logo-toolbar-holder .dropdown{display:inline-flex !important;width:auto !important;min-width:0 !important;flex:0 0 auto !important;}
-      .op-logo-toolbar-holder .op-stap-selector__toolbar{display:flex !important;gap:6px !important;padding:0 !important;width:auto !important;min-width:0 !important;align-items:center !important;}
+      .op-logo-toolbar-holder .op-stap-selector__toolbar{display:flex !important;gap:6px !important;padding:0 !important;width:auto !important;min-width:0 !important;align-items:center !important;
+        position:static !important;margin:0 !important;background:none !important;border:none !important;border-radius:0 !important;box-shadow:none !important;}
+      /* v1.4 sizes toolbar children with :nth-child flex rules; our third child is the print button, not the search box */
+      .op-logo-toolbar-holder .op-stap-selector__toolbar > *{flex:0 0 auto !important;}
       .op-logo-toolbar-holder .search-box{display:none !important;}         /* search lives below, not here */
-      .op-logo-toolbar-holder .dropdown__button{height:34px;min-width:0 !important;border:1px solid #d7dbe0 !important;border-radius:8px;
-        background:#fff;display:inline-flex !important;align-items:center;justify-content:center;gap:6px;cursor:pointer;color:#334;}
-      .op-logo-toolbar-holder .dropdown__button:hover{background:#f2f4f7;}
+      .op-logo-toolbar-holder .dropdown__button{height:34px;min-width:0 !important;border:1px solid var(--op-stap-color-gray-medium,#d7dbe0) !important;border-radius:8px;
+        background:var(--op-stap-color-surface,#fff);display:inline-flex !important;align-items:center;justify-content:center;gap:6px;cursor:pointer;color:var(--op-stap-color-gray-darkest,#334);}
+      .op-logo-toolbar-holder .dropdown__button:hover{background:var(--op-stap-color-gray-light,#f2f4f7);}
       .op-logo-toolbar-holder .dropdown__button > svg:not(.op-btn-icon){display:none !important;}   /* hide the caret */
       .op-logo-toolbar-holder .op-btn-icon{display:block !important;width:18px !important;height:18px !important;pointer-events:none;flex:none;}
       /* icon-only button (Weergaveopties) */
@@ -713,6 +878,11 @@
       .op-logo-toolbar-holder .op-btn--text > span{display:inline !important;}
       .op-logo-toolbar-holder .op-btn--text strong{font-weight:700 !important;}
       .op-logo-toolbar-holder .dropdown__content{min-width:280px !important;box-shadow:0 6px 20px rgba(0,0,0,.15) !important;z-index:100000 !important;}
+      /* Filter panel: natively as wide as the toolbar, which now sits in the sidebar. The toolbar is
+         position:static, so the panel hangs off .app-logo; size it to the window instead. */
+      .op-logo-toolbar-holder .dropdown__content--full-width{box-sizing:border-box;left:16px !important;width:min(1040px,calc(100vw - 32px)) !important;
+        max-width:none !important;max-height:calc(100vh - 120px) !important;}
+      .op-stap-selector:has(.dropdown__content--full-width) .op-stap-selector__aside-toggle{display:none !important;}   /* small screens: drawer handle poked through the panel */
 
       /* On a narrow sidebar, drop the two buttons to their own row between the
          logo and the search bar (keyed off the SIDEBAR width, which the user
@@ -722,24 +892,45 @@
         .op-logo-toolbar-holder{flex-basis:100% !important;margin-left:0 !important;justify-content:flex-start !important;}
         .op-logo-toolbar-holder .op-stap-selector__toolbar{flex-wrap:nowrap !important;width:auto !important;justify-content:flex-start !important;}
       }
+      @container (max-width:350px){                                          /* minimum sidebar (300px): make all three buttons fit */
+        .op-logo-toolbar-holder{margin-left:-16px !important;}
+        .op-logo-toolbar-holder .op-btn--text{padding:0 8px !important;}
+        .op-logo-toolbar-holder .op-btn--text .op-btn-icon{display:none !important;}
+      }
 
-      .op-search-bar{padding:8px 16px;border-bottom:1px solid #e6e8ec;background:#fafbfc;}
+      .op-search-bar{padding:8px 16px;border-bottom:1px solid var(--op-stap-color-gray-background,#e6e8ec);background:var(--op-stap-color-gray-lighter,#fafbfc);}
       .op-search-bar .search-box{display:flex !important;width:100% !important;}
 
       /* --- Content flush: kill the page framing (gap + top margin + card chrome) --- */
       .op-stap-selector{gap:0 !important;}                                   /* was 36px between sidebar and content */
-      .op-stap-selector__main{padding:0 !important;margin:0 !important;background:#fff !important;}   /* margin:0 kills the ~27px gray strip on the right */
-      .op-stap-selector__main-scroll-wrapper{padding:0 !important;margin:0 !important;background:#fff !important;}   /* was margin-top:32px */
+      .op-stap-selector__main{padding:0 !important;margin:0 !important;background:var(--op-stap-color-surface,#fff) !important;}   /* margin:0 kills the ~27px gray strip on the right */
+      .op-stap-selector__main-scroll-wrapper{padding:0 !important;margin:0 !important;background:var(--op-stap-color-surface,#fff) !important;}   /* was margin-top:32px */
       .op-stap-selector__main-scroll-wrapper > *{margin:0 !important;border-radius:0 !important;box-shadow:none !important;}
       .breadcrumbs{display:none !important;}                                 /* remove grey duplicate header */
 
       /* --- Inline toelichting: "Uitleg:" under the number, text under the goal text --- */
       .op-inline-toelichting{display:flex !important;align-items:flex-start;grid-column:1 / -1;padding:2px 16px 12px 0 !important;box-sizing:border-box;}
-      .op-inline-toelichting__label{flex:0 0 auto;box-sizing:border-box;font-size:12px;font-weight:600;color:#5a6472;line-height:1.5;}
+      .op-inline-toelichting__label{flex:0 0 auto;box-sizing:border-box;font-size:12px;font-weight:600;color:var(--op-stap-color-gray-darker,#5a6472);line-height:1.5;}
       .op-inline-toelichting__body{flex:1 1 auto;min-width:0;}
       .op-inline-toelichting__body .op-toel-gap{display:block;height:.5em;}  /* small space before each bold sub-header */
       .op-inline-toelichting__body ul{margin:.3em 0 !important;padding-left:1.4em !important;}
       .op-inline-toelichting__body li{margin:.1em 0 !important;}
+
+      /* --- Header hierarchy: subject > domain > subdomain > cluster, each visibly lighter ---
+         Uses Op.stap's own colour variables, so dark mode follows. Spacing is padding (not margin)
+         because the virtualized list measures row heights. */
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_discipline .category__list-title{font-size:22px;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_domain{padding-top:16px;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_domain .category__list-content{
+        background-color:var(--op-stap-color-accent-medium-soft,#d5eef3) !important;box-shadow:inset 6px 0 0 var(--op-stap-color-accent,#5AC3CC);}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_domain .category__list-title{font-size:18px;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_subdomain{padding-top:6px;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_subdomain .category__list-content{
+        background-color:transparent !important;border-radius:0;box-shadow:inset 0 -2px 0 var(--op-stap-color-accent,#5AC3CC);}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_subdomain .category__list-title{font-size:15px;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_cluster > .category__list-content{
+        background-color:var(--op-stap-color-gray-light,#f0f2f5) !important;padding-top:8px;padding-bottom:8px;border-radius:0;}
+      .op-stap-selector__main .category__list-item--flat.category__list-item--krc_curriculum_cluster .category__list-title{font-size:13px;font-weight:600;}
 
       /* --- Collapsible group headers (added toggle for the ones without a native one) --- */
       .category__list-title.op-collapsible{cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;}
@@ -749,8 +940,8 @@
       .category__list-title.op-collapsed .op-caret{transform:rotate(0deg);}
 
       /* --- Export button + progress modal --- */
-      .op-logo-toolbar-holder .op-export-btn{color:#1f9aa6;}
-      .op-logo-toolbar-holder .op-export-btn:hover{background:#e9f7f8;}
+      .op-logo-toolbar-holder .op-export-btn{color:var(--op-stap-color-highlight,#1f9aa6);}
+      .op-logo-toolbar-holder .op-export-btn:hover{background:var(--op-stap-color-accent-pale,#e9f7f8);}
       .op-export-modal{position:fixed;inset:0;z-index:2147483000;display:none;align-items:center;justify-content:center;background:rgba(17,24,32,.45);}
       .op-export-card{background:#fff;border-radius:12px;padding:22px 26px;min-width:280px;box-shadow:0 10px 40px rgba(0,0,0,.3);text-align:center;font-family:system-ui,sans-serif;}
       .op-export-title{font-size:14px;font-weight:600;color:#34495e;margin-bottom:12px;}

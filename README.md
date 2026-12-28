@@ -34,10 +34,17 @@ Klik op de **printerknop** in de werkbalk (naast het logo). De extensie:
 
 In dat tabblad kun je:
 
-- **Toelichting**, **Vakjes** (aankruisvakjes), **1 of 2 kolommen** en een
-  **Checklist-modus** (dicht, zonder toelichting) aan- of uitzetten;
+- een **eigen titel** invullen (bv. *3A – Herfst*), die bovenaan het blad komt;
+- **Toelichting**, **Voorbeelden** en **Woordenschat** apart tonen of verbergen;
+- de **uitleg over de volle breedte** zetten, zodat er meer op een blad past;
+- **Aankruisvakjes**, **leerjaar**, **MD-link** en een **Checklist-modus** (dicht, zonder uitleg)
+  aan- of uitzetten;
+- **Elk domein op een nieuwe pagina** laten beginnen, en **tekstgrootte**, **1 of 2 kolommen**
+  en **oriëntatie** kiezen;
 - op **Print / PDF** klikken (of `Ctrl/Cmd + P`) om af te drukken of als PDF te
   bewaren. Datum en paginanummers staan automatisch onderaan.
+
+Je keuzes worden onthouden voor de volgende keer. *Standaardinstellingen* zet alles terug.
 
 > **Enkel geselecteerde doelen afdrukken?** Vink in Op.stap de gewenste doelen
 > aan (de vakjes in de lijst). Zijn er doelen aangevinkt, dan bevat het werkblad
@@ -142,7 +149,9 @@ the DOM — and lives in nested shadow roots. So export works like this:
    `filterChecked()` keeps only checked goals and prunes empty branches.
 4. `renderDoc()` returns a self-contained HTML document — an op.stap-styled shell
    (left sidebar nav + right A4 sheet), screen-only toggles, a magenta Print button,
-   and a print-only footer with date + `counter(page)`/`counter(pages)`. It's opened
+   and a date + page-number footer in `@page` margin boxes.
+   `worksheetUI()` is serialised into that document; it applies the settings and keeps
+   them in `localStorage`. It's opened
    with `window.open()` (allowed: triggered by the user's click).
 
 ### Palette
